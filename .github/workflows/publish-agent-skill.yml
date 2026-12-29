@@ -76,7 +76,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: Pelado-Nerdworks/.github
-          ref: ORG_CI_TOOLS_SHA
+          ref: 5065fed96f84b71b2084c827b74d88f18c8483dd
           path: ci-tools
           persist-credentials: false
 
