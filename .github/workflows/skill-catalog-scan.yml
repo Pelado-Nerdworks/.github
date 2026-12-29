@@ -1,0 +1,103 @@
+name: Skill catalog scan
+
+# Org-wide orchestrator (plan free): lists every public repo in the org,
+# finds the ones with a SKILL.md, and publishes each to skills-hub.ai +
+# clawhub.ai. Publishing is tag-driven: only repos with a `skill/vX.Y.Z`
+# tag are considered, so every publish corresponds to an explicit release.
+#
+# Manual run supports dry_run; the weekly schedule publishes for real.
+# Requires org secrets SKILLS_HUB_TOKEN and CLAWHUB_TOKEN.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Plan without publishing
+        type: boolean
+        default: false
+      force_republish:
+        description: Publish even if this tag was already published
+        type: boolean
+        default: false
+  schedule:
+    # Mondays 13:00 UTC (10:00 ART)
+    - cron: "0 13 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.discover.outputs.matrix }}
+      count: ${{ steps.discover.outputs.count }}
+    steps:
+      - name: Discover org repos with tagged skills
+        id: discover
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          skills="[]"
+          page=1
+          while :; do
+            repos="$(gh api "orgs/Pelado-Nerdworks/repos?per_page=100&page=$page" \
+              --jq '[.[] | select(.archived == false and .fork == false) | .name]')"
+            n="$(echo "$repos" | jq length)"
+            for repo in $(echo "$repos" | jq -r '.[]'); do
+              if ! gh api "repos/Pelado-Nerdworks/$repo/contents/SKILL.md" --jq .sha >/dev/null 2>&1; then
+                continue
+              fi
+              tag="$(gh api "repos/Pelado-Nerdworks/$repo/tags?per_page=100" \
+                --jq '[.[].name | select(startswith("skill/"))] | .[0] // empty')"
+              if [[ -z "$tag" ]]; then
+                echo "$repo: has SKILL.md but no skill/* tag yet — skipping"
+                continue
+              fi
+              skills="$(echo "$skills" | jq -c ". + [{\"repo\":\"$repo\",\"tag\":\"$tag\"}]" )"
+            done
+            [[ "$n" -lt 100 ]] && break
+            page=$((page + 1))
+          done
+          count="$(echo "$skills" | jq length)"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "matrix={\"include\":$skills}" >> "$GITHUB_OUTPUT"
+          echo "Discovered $count tagged skill(s): $skills"
+
+  publish:
+    needs: scan
+    if: ${{ needs.scan.outputs.count != '0' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJson(needs.scan.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out ${{ matrix.repo }} at ${{ matrix.tag }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: Pelado-Nerdworks/${{ matrix.repo }}
+          ref: ${{ matrix.tag }}
+          persist-credentials: false
+
+      - name: Check out org CI tools
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: Pelado-Nerdworks/.github
+          ref: ORG_CI_TOOLS_SHA
+          path: ci-tools
+          persist-credentials: false
+
+      - name: Publish ${{ matrix.repo }} (${{ matrix.tag }})
+        env:
+          SKILLS_HUB_TOKEN: ${{ secrets.SKILLS_HUB_TOKEN }}
+          CLAWHUB_TOKEN: ${{ secrets.CLAWHUB_TOKEN }}
+          GITHUB_SERVER_URL: https://github.com
+          GITHUB_REPOSITORY: Pelado-Nerdworks/${{ matrix.repo }}
+        run: |
+          ARGS=(--path . --slug "${{ matrix.repo }}" --github-repo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY")
+          if [[ "${{ inputs.dry_run || false }}" == "true" ]]; then
+            ARGS+=(--dry-run)
+          fi
+          bash ci-tools/.github/scripts/publish-skill.sh "${ARGS[@]}"

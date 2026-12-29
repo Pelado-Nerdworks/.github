@@ -1,0 +1,96 @@
+name: Publish agent skill
+
+# Reusable workflow: publishes one skill folder to skills-hub.ai and clawhub.ai.
+# Call it from any org repo that contains a SKILL.md:
+#
+#   jobs:
+#     publish:
+#       if: startsWith(github.ref, 'refs/tags/skill/v')
+#       uses: Pelado-Nerdworks/.github/.github/workflows/publish-agent-skill.yml@main
+#       with:
+#         slug: my-skill
+#         display_name: My Skill
+#         categories: security
+#         topics: audit,agent-skills
+#       secrets: inherit
+#
+# Required org secrets (Org Settings → Secrets and variables → Actions):
+#   SKILLS_HUB_TOKEN  — API key from skills-hub.ai settings
+#   CLAWHUB_TOKEN     — token from clawhub.ai
+# A missing secret skips that platform with a warning instead of failing the run.
+
+on:
+  workflow_call:
+    inputs:
+      skill_path:
+        description: Directory containing SKILL.md
+        required: false
+        type: string
+        default: .
+      slug:
+        description: Registry slug (defaults to repo name)
+        required: false
+        type: string
+        default: ""
+      display_name:
+        description: Human-readable name (defaults to slug)
+        required: false
+        type: string
+        default: ""
+      version:
+        description: Version (defaults to version in SKILL.md frontmatter)
+        required: false
+        type: string
+        default: ""
+      categories:
+        description: ClawHub categories (comma-separated)
+        required: false
+        type: string
+        default: security
+      topics:
+        description: Registry topics (comma-separated)
+        required: false
+        type: string
+        default: agent-skills,security
+      dry_run:
+        description: ClawHub runs with --dry-run; skills-hub prints the plan only
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the skill repository at the tag
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      # Publish script lives in the org .github repo; pin to a commit for integrity.
+      - name: Check out org CI tools
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: Pelado-Nerdworks/.github
+          ref: ORG_CI_TOOLS_SHA
+          path: ci-tools
+          persist-credentials: false
+
+      - name: Publish the skill
+        env:
+          SKILLS_HUB_TOKEN: ${{ secrets.SKILLS_HUB_TOKEN }}
+          CLAWHUB_TOKEN: ${{ secrets.CLAWHUB_TOKEN }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          ARGS=(--path "${{ inputs.skill_path }}" --slug "${{ inputs.slug }}" \
+                --name "${{ inputs.display_name }}" --version "${{ inputs.version }}" \
+                --categories "${{ inputs.categories }}" --topics "${{ inputs.topics }}")
+          if [[ "${{ inputs.dry_run }}" == "true" ]]; then
+            ARGS+=(--dry-run)
+          fi
+          bash ci-tools/.github/scripts/publish-skill.sh "${ARGS[@]}"
